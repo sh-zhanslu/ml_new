@@ -1,0 +1,42 @@
+# --- 1.1/1.2 Сборка итогового датафрейма ---
+df = data.copy()
+df['target'] = labels['y'].values
+
+print("df shape:", df.shape)
+print("\nЦелевые классы (dropna=False):\n", df['target'].value_counts(dropna=False))
+print("\nДоли классов:\n", df['target'].value_counts(normalize=True))
+print("\nПропуски (где >0):\n", df.isnull().sum()[df.isnull().sum() > 0])
+print("\nДубликаты:", df.duplicated().sum())
+
+### 1.2. Описание итоговой структуры данных и базовое профилирование
+Для каждого отобранного атрибута подготовлено текстовое описание (семантика, тип данных) — см. таблицу ниже.  
+Выполнены:
+1) описательные статистики всех признаков итогового набора;
+2) анализ пропущенных значений и дубликатов;
+3) вывод объёма памяти, занимаемого датасетом;
+4) отображение баланса целевых классов.
+
+# --- 1.2.1 Описательные статистики ---
+desc = df.describe(include='all').T
+display(desc)
+
+# --- 1.2.2 Пропуски и дубликаты ---
+miss = df.isnull().sum()
+miss_ratio = df.isnull().mean()
+missing_table = pd.DataFrame({'Пропуски': miss, 'Доля': miss_ratio})
+display(missing_table[missing_table['Пропуски'] > 0].sort_values('Доля', ascending=False))
+print("Всего дубликатов:", df.duplicated().sum())
+
+# --- 1.2.3 Объём памяти ---
+mem_bytes = df.memory_usage(deep=True).sum()
+print(f"Объём памяти датасета: {mem_bytes / (1024**2):.2f} MB")
+
+# --- 1.2.4 Баланс целевых признаков ---
+balance = df['target'].value_counts()
+balance_df = pd.DataFrame({'Количество': balance, 'Доля': balance / len(df)})
+display(balance_df)
+
+plt.figure(figsize=(5, 4))
+sns.countplot(x='target', data=df)
+plt.title("Баланс целевых классов")
+plt.show()
