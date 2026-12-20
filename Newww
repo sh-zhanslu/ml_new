@@ -1,0 +1,124 @@
+# --- 1.4. Выбросы и аномалии (Лекция 3) ---
+key_nums = [c for c in ['funded_amnt', 'annual_income', 'monthly_payment',
+                        'interest_rate', 'total_credit_revolving_bal']
+            if c in train.columns]
+
+if key_nums:
+    plt.figure(figsize=(12, 4))
+    train[key_nums].boxplot(rot=45)
+    plt.title("Boxplot ключевых числовых признаков (train)")
+    plt.tight_layout(); plt.show()
+
+print("\nВыбросы по правилу IQR (train):")
+for col in num_cols:
+    q1, q3 = train[col].quantile(0.25), train[col].quantile(0.75)
+    iqr = q3 - q1
+    n_out = ((train[col] < q1 - 1.5 * iqr) | (train[col] > q3 + 1.5 * iqr)).sum()
+    print(f"  {col}: {n_out} ({n_out / len(train) * 100:.2f}%)")
+
+
+    **Обоснование обработки выбросов (Лекция 3):**
+Выбросы выявлены по boxplot и правилу IQR (Q1 − 1.5·IQR; Q3 + 1.5·IQR).  
+Они **не удалялись слепо**, так как большие суммы/доходы могут быть реальными значениями.  
+Для устойчивости применены логарифмирование `log1p` (сжимает выбросы) и `RobustScaler` (`x'=(x−median)/IQR`).
+
+# --- 1.4. Генерация признаков (Лекция 4) ---
+if 'funded_amnt' in train.columns and 'annual_income' in train.columns:
+    train['loan_to_income'] = train['funded_amnt'] / (train['annual_income'] + 1)
+    test['loan_to_income']  = test['funded_amnt']  / (test['annual_income']  + 1)
+
+if 'monthly_payment' in train.columns and 'annual_income' in train.columns:
+    train['payment_to_income'] = train['monthly_payment'] / (train['annual_income'] / 12 + 1)
+    test['payment_to_income']  = test['monthly_payment']  / (test['annual_income']  / 12 + 1)
+
+if 'issue_date_year' in train.columns and 'earliest_cr_line_year' in train.columns:
+    train['credit_age_years'] = train['issue_date_year'] - train['earliest_cr_line_year']
+    test['credit_age_years']  = test['issue_date_year']  - test['earliest_cr_line_year']
+
+for col in ['funded_amnt', 'annual_income', 'monthly_payment', 'total_credit_revolving_bal']:
+    if col in train.columns and (train[col] >= 0).all():
+        train[f'log_{col}'] = np.log1p(train[col])
+        test[f'log_{col}']  = np.log1p(test[col])
+
+print("После генерации признаков: train =", train.shape, "| test =", test.shape)
+
+# --- 1.4. Скалирование (Лекция 4) ---
+num_cols_all = train.select_dtypes(include=[np.number]).columns.drop(
+    exclude, errors='ignore'
+).tolist()
+
+scaler = RobustScaler()
+train[num_cols_all] = scaler.fit_transform(train[num_cols_all])  # fit ТОЛЬКО на train!
+test[num_cols_all]  = scaler.transform(test[num_cols_all])
+print("RobustScaler применён (fit на train).")
+
+
+# --- 1.4. Кодирование категориальных (Лекция 2) ---
+cat_cols_final = train.select_dtypes(exclude=[np.number]).columns.drop(
+    exclude, errors='ignore'
+).tolist()
+print("Категориальные для кодирования:", cat_cols_final)
+
+for col in cat_cols_final:
+    print(f"{col}: {train[col].nunique(dropna=True)} категорий")
+
+# grade — порядковый (A..G) → ordinal
+if 'grade' in train.columns:
+    grade_map = {g: i + 1 for i, g in enumerate(sorted(train['grade'].astype(str).unique()))}
+    print("grade_map:", grade_map)
+    train['grade_ord'] = train['grade'].astype(str).map(grade_map)
+    test['grade_ord']  = test['grade'].astype(str).map(grade_map)
+    train = train.drop(columns=['grade']); test = test.drop(columns=['grade'])
+    cat_cols_final = [c for c in cat_cols_final if c != 'grade']
+
+# >10 категорий → топ-20 + 'Other'
+for col in cat_cols_final:
+    if col in train.columns and train[col].nunique() > 10:
+        top = train[col].value_counts().nlargest(20).index
+        train[col] = train[col].where(train[col].isin(top), 'Other')
+        test[col]  = test[col].where(test[col].isin(top), 'Other')
+        print(f"{col}: топ-20 + Other")
+
+# One-Hot
+cat_cols_ohe = [c for c in cat_cols_final if c in train.columns]
+if cat_cols_ohe:
+    train = pd.get_dummies(train, columns=cat_cols_ohe, drop_first=True)
+    test  = pd.get_dummies(test,  columns=cat_cols_ohe, drop_first=True)
+    test  = test.reindex(columns=train.columns, fill_value=0)
+
+print("Итог: train =", train.shape, "| test =", test.shape)
+
+**Обоснование кодирования категориальных (Лекция 2):**
+- `grade` — категории с отношением порядка → ordinal-кодирование (A→G).
+- `emp_title` и др. с >10 категориями — сокращены до топ-20 + `'Other'`, чтобы избежать проклятия размерности при One-Hot.
+- Остальные — One-Hot (`get_dummies`) с выравниванием колонок train/test (`reindex`).
+
+
+# --- 1.5. Сохранение архива A_[N]_data.zip ---
+N = 1  # >>> ЗАМЕНИТЬ на номер своего рабочего места
+archive_name = f'A_{N}_data.zip'
+
+os.makedirs('processed', exist_ok=True)
+train.to_csv('processed/train_processed.csv', index=False)
+test.to_csv('processed/test_processed.csv', index=False)
+
+with zipfile.ZipFile(archive_name, 'w', zipfile.ZIP_DEFLATED) as zf:
+    zf.write('processed/train_processed.csv', arcname='train_processed.csv')
+    zf.write('processed/test_processed.csv', arcname='test_processed.csv')
+
+print("Архив создан:", archive_name, "| существует:", os.path.exists(archive_name))
+print("Содержимое processed:", os.listdir('processed'))
+
+### 1.5. Подготовка отчёта и описание архива
+В отчёте представлены результаты п. 1.1–1.4: загрузка, профилирование, разделение, предобработка, генерация признаков, кодирование.
+
+**Содержимое архива `A_[N]_data.zip`:**
+- `train_processed.csv` — обучающая выборка после чистки, генерации признаков, масштабирования и One-Hot кодирования;
+- `test_processed.csv` — тестовая выборка с теми же преобразованиями (параметры скейлера, медианы, границы интервалов взяты из train).
+
+**Выводы:**
+- Целевая переменная бинарная и несбалансированная → применена стратификация.
+- Пропуски обработаны по правилам Лекции 2; выбросы — через `log1p` и `RobustScaler` (Лекции 3–4).
+- Сгенерированы производные признаки (отношения, логарифмы, возраст кредитной истории).
+- Категориальные закодированы с учётом типа (`grade` — ordinal) и кардинальности.
+- Датасет готов к обучению моделей.
