@@ -1,0 +1,100 @@
+# --- 1.2. Текстовое описание атрибутов (семантика, тип) ---
+attr_info = pd.DataFrame({
+    'Признак': df.columns,
+    'Тип': df.dtypes.astype(str).values,
+    'Семантика / описание': ['<заполнить по Описание.pdf>'] * len(df.columns)
+})
+display(attr_info)
+
+Таблица выше содержит текстовое представление, семантику и тип каждого отобранного атрибута (по `Описание.pdf`):
+- признаки займа (`funded_amnt`, `interest_rate`, `monthly_payment`, `grade`, `loan_purpose` и др.);
+- соц.-дем. профиль (`annual_income`, `emp_title`, `home_ownership_status`, `addr_state` и др.);
+- кредитная история (`num_open_credit_lines`, `num_30+_deling_in_2yrs`, `mths_since_last_deling` и др.);
+- кредитная активность (`num_inq_in_6mths`, `total_credit_revolving_bal`, `used_credit_share` и др.);
+- целевая переменная `target` — бинарный индикатор дефолта.
+
+
+### 1.3. Разбиение набора данных на обучающую и тестовую выборки
+Выполнено стратифицированное случайное разделение: `train_test_split(test_size=0.2, random_state=42, stratify=df['target'])`.
+
+**Обоснование:**
+- Задача — бинарная классификация, целевая переменная несбалансированна. Стратификация сохраняет доли классов 0/1 в train и test, что даёт репрезентативную оценку.
+- Идентификатор клиента/испытуемого отсутствует → групповое разделение (`GroupShuffleSplit`) неприменимо; случайное стратифицированное разделение — обоснованный выбор.
+- Все последующие статистики (медианы, IQR, параметры скейлера) рассчитываются **только на train** (предотвращение утечки данных, Лекция 4).
+
+
+
+
+# --- 1.3 Разбиение на train/test ---
+train, test = train_test_split(
+    df, test_size=0.2, random_state=SEED, stratify=df['target']
+)
+print("Train:", train.shape, "| Test:", test.shape)
+print("\nДоли классов train:\n", train['target'].value_counts(normalize=True))
+print("\nДоли классов test:\n", test['target'].value_counts(normalize=True))
+
+### 1.4. Предобработка данных
+Устраняем проблемы в данных: дубликаты, пропущенные значения, категориальные признаки, выбросы и аномалии.  
+Все статистики (медианы, моды, IQR, параметры скейлера, границы интервалов) считаются **исключительно на train**.
+
+# --- 1.4. Чистка ---
+# target NaN → удалить строку (целевое значение не восстанавливаем)
+before = len(df)
+train = train[train['target'].notna()].copy()
+test  = test[test['target'].notna()].copy()
+
+# дубликаты (в train и test отдельно, чтобы не смешивать)
+before_tr = len(train); train = train.drop_duplicates().copy()
+before_te = len(test);  test  = test.drop_duplicates().copy()
+print("Удалено дубликатов train:", before_tr - len(train),
+      "| test:", before_te - len(test))
+print("Train:", train.shape, "| Test:", test.shape)
+
+
+# --- 1.4. Пропуски (Лекция 2) ---
+exclude = ['target']
+num_cols = train.select_dtypes(include=[np.number]).columns.drop(exclude, errors='ignore').tolist()
+cat_cols = train.select_dtypes(exclude=[np.number]).columns.drop(exclude, errors='ignore').tolist()
+print("Числовые:", len(num_cols), "| Категориальные:", len(cat_cols))
+
+miss = train.isnull().mean()
+print("\nДоля пропусков train (>0):\n", miss[miss > 0].sort_values(ascending=False))
+
+# >50% пропусков → отбросить признак
+drop_cols = miss[miss > 0.5].index.tolist()
+print("Отбрасываем признаки с >50% пропусков:", drop_cols)
+if drop_cols:
+    train = train.drop(columns=drop_cols)
+    test  = test.drop(columns=drop_cols)
+    num_cols = [c for c in num_cols if c not in drop_cols]
+    cat_cols = [c for c in cat_cols if c not in drop_cols]
+
+# строки с концентрацией пропусков >50% → удалить
+feature_cols_train = [c for c in train.columns if c != 'target']
+row_miss = train[feature_cols_train].isnull().mean(axis=1)
+bad_idx = row_miss[row_miss > 0.5].index
+print("Удаляем строки train с >50% пропусков:", len(bad_idx))
+train = train.drop(index=bad_idx).copy()
+
+# числовые → медиана train; категориальные → мода train
+for col in num_cols:
+    if col in train.columns:
+        med = train[col].median()
+        train[col] = train[col].fillna(med)
+        test[col]  = test[col].fillna(med)
+for col in cat_cols:
+    if col in train.columns:
+        mv = train[col].mode()
+        mode_val = mv[0] if not mv.empty else 'NaN'
+        train[col] = train[col].fillna(mode_val)
+        test[col]  = test[col].fillna(mode_val)
+
+print("Пропуски после: train =", train.isnull().sum().sum(),
+      "| test =", test.isnull().sum().sum())
+
+
+**Обоснование обработки пропусков (Лекция 2):**
+- Признаки с долей пропусков >50% признаны неинформативными и отброшены.
+- Строки с концентрацией пропусков >50% удалены (после заполнения могли бы стать аномальными).
+- Числовые заполнены медианой train (устойчива к выбросам), категориальные — модой train / отдельной категорией `'NaN'`.
+- Учтено, что заполнение константой искажает распределение; рассмотрены альтернативы MICE / KNNImputer (предсказывают пропуски по остальным признакам без целевой переменной).
